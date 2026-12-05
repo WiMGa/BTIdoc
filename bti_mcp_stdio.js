@@ -29,6 +29,8 @@ if (!AGENT_CODE) {
   process.stderr.write('[BTI-MCP] FATAL: BTI_MCP_AGENT не задан — мост обязан идентифицировать агента явно (#2280, дефолт убран). Задайте env BTI_MCP_AGENT (напр. DC для Desktop Chat).\n');
   process.exit(1);
 }
+// #3623: машина моста (s_host) — env BTI_MCP_HOST уходит заголовком X-Agent-Host; нет переменной — заголовка нет, как раньше.
+const sAgentHost = (process.env.BTI_MCP_HOST || '').trim();
 
 // 11.10: без токена мост держался только на допуске по User-Agent; при AllowUserAgentBypass=false
 // сервер отвечает 401 и bti-local не стартует. Токен — форма БЗ a17ed3e0.
@@ -44,7 +46,7 @@ try {
 const BASE_URL = new URL(process.env.BTI_MCP_URL || eSettings.url || 'http://62.149.5.16:5080');
 // #3465: токен агента — env BTI_MCP_TOKEN (DC: в claude_desktop_config.json), иначе tokens[<агент>] файла, иначе прежний общий token
 const BEARER_TOKEN = process.env.BTI_MCP_TOKEN || (eSettings.tokens || {})[process.env.BTI_MCP_AGENT] || eSettings.token;
-log(`Server ${BASE_URL.origin}, token: ${BEARER_TOKEN ? 'yes' : 'no'}`);
+log(`Server ${BASE_URL.origin}, token: ${BEARER_TOKEN ? 'yes' : 'no'}, agent: ${AGENT_CODE}, host: ${sAgentHost || '-'}`);
 if (!BEARER_TOKEN) log('WARN: токен не задан — /mcp/admin закрыт, /mcp/streamable только по User-Agent (AllowUserAgentBypass)');
 
 // Читаем JSON-RPC из stdin построчно
@@ -133,6 +135,7 @@ async function makeHttpRequest(sPath, rpcRequest) {
       timeout: 20000  // 20 сек
     };
     if (BEARER_TOKEN) options.headers['Authorization'] = `Bearer ${BEARER_TOKEN}`;
+    if (sAgentHost) options.headers['X-Agent-Host'] = sAgentHost;
 
     const req = (BASE_URL.protocol === 'https:' ? https : http).request(options, (res) => {
       let data = '';
