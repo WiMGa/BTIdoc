@@ -13,7 +13,7 @@ import { fnCheckText } from './uanotation-check.mjs';
 const S_DIR = path.dirname(fileURLToPath(import.meta.url));
 const S_CHECK = path.join(S_DIR, 'uanotation-check.mjs');
 const S_FIXTURES = path.join(S_DIR, 'fixtures');
-const DC_LANG = new Map([['.cs', 'cs'], ['.js', 'js'], ['.ts', 'js'], ['.sql', 'sql'], ['.py', 'py'], ['.html', 'html']]);
+const DC_LANG = new Map([['.cs', 'cs'], ['.js', 'js'], ['.ts', 'ts'], ['.sql', 'sql'], ['.py', 'py'], ['.html', 'html']]);
 
 function fnCheckFixture(sName) {
   const sText = fs.readFileSync(path.join(S_FIXTURES, sName), 'utf8');
@@ -46,10 +46,29 @@ test('TIMESTAMP без часового пояса и CREATE TABLE без t_ в 
   assert.deepEqual(fnCodes(fnCheckFixture('bad_timestamp.sql').lErrors), ['1:UA-TIMESTAMP', '2:UA-TIMESTAMP', '2:UA-TABLE', '3:UA-TIMESTAMP']);
 });
 
-test('имена без префикса в Python — предупреждения, не ошибки', () => {
-  const oResult = fnCheckFixture('bad_names.py');
+// #3790 (v6, III): префиксы обязательны только в JS без TS; в C#, TypeScript и Python — по желанию
+test('имена без префикса в C#, TypeScript и Python — ни предупреждений, ни ошибок (v6)', () => {
+  for (const sName of ['noprefix.cs', 'noprefix.ts', 'bad_names.py']) {
+    const oResult = fnCheckFixture(sName);
+    assert.deepEqual(fnCodes(oResult.lErrors), [], sName);
+    assert.deepEqual(oResult.lWarnings.map((eItem) => eItem.sMsg), [], sName);
+  }
+});
+
+test('имена без префикса в JS — предупреждения со ссылкой на раздел III, не ошибки', () => {
+  const oResult = fnCheckFixture('noprefix.js');
   assert.equal(oResult.lErrors.length, 0);
-  assert.deepEqual(oResult.lWarnings.map((eItem) => eItem.sMsg.split('»')[0].slice(1)), ['symbol', 'count', 'item']);
+  assert.deepEqual(oResult.lWarnings.map((eItem) => eItem.sMsg.split('»')[0].slice(1)), ['symbol', 'range', 'count', 'items']);
+  assert.ok(oResult.lWarnings.every((eItem) => eItem.sMsg.endsWith('без префикса (III)')));
+});
+
+test('сообщения ядра ссылаются на разделы v6: var — II п.1, время — V, имена БД — IV', () => {
+  assert.match(fnCheckFixture('bad_var.cs').lErrors[0].sMsg, /\(II п\.1\)/);
+  assert.match(fnCheckFixture('bad_var.ts').lErrors[0].sMsg, /\(II п\.1\)/);
+  assert.match(fnCheckFixture('bad_now.cs').lErrors[0].sMsg, /\(V\)/);
+  const lSql = fnCheckFixture('bad_timestamp.sql').lErrors;
+  assert.match(lSql.find((eItem) => eItem.sCode === 'UA-TIMESTAMP').sMsg, /\(V\)/);
+  assert.match(lSql.find((eItem) => eItem.sCode === 'UA-TABLE').sMsg, /\(IV\)/);
 });
 
 for (const sName of ['clean.cs', 'clean.js', 'clean.ts', 'clean.sql', 'clean.py', 'clean.html']) {

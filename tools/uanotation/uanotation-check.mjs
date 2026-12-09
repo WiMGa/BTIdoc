@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// #3766: проверка UAnotation (канон БЗ fe76644f v5) — одна реализация для всех репозиториев AIon.
+// #3766: проверка UAnotation (канон БЗ 3dcc75e5 v6; #3790 — под v6) — одна реализация для всех репозиториев AIon.
 // Проверяются только добавленные и изменённые строки: git diff от базы (по умолчанию merge-base с origin/master)
-// до рабочего дерева, плюс неотслеживаемые файлы. Старый код вне diff прогон не валит (канон VII п.9).
+// до рабочего дерева, плюс неотслеживаемые файлы. Старый код вне diff прогон не валит (канон VI п.2).
 //
 // Запуск:
 //   node uanotation-check.mjs [--repo <каталог>] [--base <ref>]   — проверка diff; код выхода 1 при ошибках
@@ -9,9 +9,10 @@
 //   node uanotation-check.mjs --files <файл>...                    — файлы целиком как новые (фикстуры теста)
 //   --json — вывод в JSON. База и путь могут прийти из окружения: UANOTATION_BASE.
 //
-// Ошибка (красный прогон): var в C#/JS/TS (и в <script> HTML); DateTime.Now / DateTime.Today / DateTimeOffset.Now в C#;
-// TIMESTAMP без часового пояса и CREATE TABLE без префикса t_ (tmp_) в SQL.
-// Предупреждение: новые переменные и параметры без префикса разделов II–IV (C#, JS/TS, Python).
+// Ошибка (красный прогон) — обязательное ядро (II): var в C#/JS/TS (и в <script> HTML) — II п.1; DateTime.Now / DateTime.Today /
+// DateTimeOffset.Now в C# и TIMESTAMP без часового пояса в SQL — V; CREATE TABLE без префикса t_ (tmp_) — IV.
+// Предупреждение: новые переменные и параметры без префикса (III) — только JavaScript без TypeScript (.js/.mjs/.cjs/.jsx и
+// <script> в HTML); в C#, TypeScript и Python префиксы по v6 — по желанию, предупреждения нет.
 // Строки и комментарии маскируются до проверки; сторонний и сгенерированный код исключён (список ниже и .uanotation-ignore).
 
 import { execFileSync } from 'node:child_process';
@@ -22,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 const DC_LANG_BY_EXT = new Map([
   ['.cs', 'cs'],
   ['.js', 'js'], ['.mjs', 'js'], ['.cjs', 'js'], ['.jsx', 'js'],
-  ['.ts', 'js'], ['.tsx', 'js'], ['.mts', 'js'], ['.cts', 'js'],
+  ['.ts', 'ts'], ['.tsx', 'ts'], ['.mts', 'ts'], ['.cts', 'ts'],
   ['.sql', 'sql'],
   ['.py', 'py'],
   ['.html', 'html'], ['.htm', 'html']
@@ -39,15 +40,6 @@ const HS_ALLOWED_NAMES = new Set(['i', 'j', 'k', '_', 'self', 'cls', 'this', 'se
 const E_PREFIXED = /^_*(?:atm|ltm|sdc|ai|ad|as|ab|li|ld|ls|lb|la|dc|sl|hs|tm|fn|i|d|s|b|a|l|e|p|o)(?:[A-Z0-9]|_[A-Za-z0-9])/;
 const E_UPPER_CONST = /^_*[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
 
-const HS_CS_NOT_TYPE = new Set([
-  'return', 'throw', 'new', 'await', 'yield', 'goto', 'case', 'else', 'using', 'namespace', 'class', 'struct',
-  'interface', 'enum', 'record', 'delegate', 'event', 'operator', 'implicit', 'explicit', 'override', 'virtual',
-  'abstract', 'sealed', 'partial', 'async', 'extern', 'typeof', 'sizeof', 'nameof', 'default', 'is', 'as', 'in',
-  'out', 'ref', 'params', 'this', 'base', 'null', 'true', 'false', 'get', 'set', 'init', 'add', 'remove', 'when',
-  'where', 'select', 'from', 'let', 'orderby', 'group', 'into', 'join', 'on', 'equals', 'by', 'ascending',
-  'descending', 'value', 'lock', 'checked', 'unchecked', 'fixed', 'stackalloc', 'not', 'and', 'or', 'with',
-  'public', 'private', 'protected', 'internal', 'static', 'readonly', 'const', 'volatile', 'required', 'scoped', 'unsafe'
-]);
 const HS_JS_NOT_NAME = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with', 'constructor', 'super']);
 const HS_JS_REGEX_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'instanceof']);
 
@@ -379,7 +371,7 @@ function fnMaskHtml(sText) {
 
 function fnMask(sText, sLang) {
   if (sLang === 'cs') return fnMaskCs(sText);
-  if (sLang === 'js') return fnMaskJs(sText);
+  if (sLang === 'js' || sLang === 'ts') return fnMaskJs(sText);
   if (sLang === 'sql') return fnMaskSql(sText);
   if (sLang === 'py') return fnMaskPy(sText);
   if (sLang === 'html') return fnMaskHtml(sText);
@@ -390,13 +382,13 @@ function fnMask(sText, sLang) {
 
 const L_ERROR_RULES = [
   { sCode: 'UA-VAR', hsLangs: new Set(['cs']), eRegex: /(?<![\w@.$])var\s+(?=[A-Za-z_@(])/g,
-    sMsg: 'var запрещён (VII п.1) — явный тип' },
-  { sCode: 'UA-VAR', hsLangs: new Set(['js', 'html']), eRegex: /(?<![\w$.])var\s+(?=[A-Za-z_$[{])/g,
-    sMsg: 'var запрещён (III) — const или let с типом' },
+    sMsg: 'var запрещён (II п.1) — явный тип' },
+  { sCode: 'UA-VAR', hsLangs: new Set(['js', 'ts', 'html']), eRegex: /(?<![\w$.])var\s+(?=[A-Za-z_$[{])/g,
+    sMsg: 'var запрещён (II п.1) — const или let' },
   { sCode: 'UA-NOW', hsLangs: new Set(['cs']), eRegex: /\bDateTime(?:Offset)?\s*\.\s*(?:Now|Today)\b/g,
-    sMsg: 'местное время запрещено (VI) — DateTime.UtcNow' },
+    sMsg: 'местное время запрещено (V) — DateTime.UtcNow' },
   { sCode: 'UA-TIMESTAMP', hsLangs: new Set(['sql']), eRegex: /(?<![\w."])timestamp\b(?!\s*\.)(?!")(?!\s*(?:\(\s*\d+\s*\))?\s*with\s+time\s+zone)/gi,
-    sMsg: 'TIMESTAMP без часового пояса (VI) — TIMESTAMPTZ' }
+    sMsg: 'TIMESTAMP без часового пояса (V) — TIMESTAMPTZ' }
 ];
 
 const E_CREATE_TABLE = /\bcreate\s+(?:or\s+replace\s+)?(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:(?:"[^"]+"|\w+)\s*\.\s*)?("[^"]+"|\w+)/gi;
@@ -430,7 +422,7 @@ function fnFindErrors(sMasked, sLang) {
       const sName = eMatch[1].replace(/"/g, '').toLowerCase();
       if (sName.startsWith('t_') || sName.startsWith('tmp_')) continue;
       lFound.push({ iPos: eMatch.index + eMatch[0].length - eMatch[1].length, sCode: 'UA-TABLE',
-        sMsg: `таблица «${sName}» без префикса t_ (V)` });
+        sMsg: `таблица «${sName}» без префикса t_ (IV)` });
     }
   }
   return lFound;
@@ -454,8 +446,8 @@ function fnMatchParen(sMasked, iOpen) {
   return -1;
 }
 
-// Имена из списка параметров: sStyle 'first' — имя перед типом (JS/TS, Python), 'last' — после типа (C#).
-function fnParamNames(sList, iBase, sStyle) {
+// Имена из списка параметров JS: имя перед значением по умолчанию.
+function fnParamNames(sList, iBase) {
   const lNames = [];
   let iDepth = 0;
   let iSegStart = 0;
@@ -468,43 +460,10 @@ function fnParamNames(sList, iBase, sStyle) {
       let sHead = sSeg;
       const iEq = sSeg.search(/=(?![=>])/);
       if (iEq >= 0) sHead = sSeg.slice(0, iEq);
-      if (sStyle === 'first') {
-        const oName = /^\s*(?:\.\.\.|\*\*?)?\s*(?:(?:public|private|protected|readonly|override)\s+)*([A-Za-z_$][\w$]*)/.exec(sHead);
-        if (oName) lNames.push({ iPos: iBase + iSegStart + oName.index + oName[0].length - oName[1].length, sName: oName[1] });
-      } else {
-        const oName = /([A-Za-z_@][\w]*)\s*$/.exec(sHead);
-        if (oName) lNames.push({ iPos: iBase + iSegStart + oName.index, sName: oName[1].replace(/^@/, '') });
-      }
+      const oName = /^\s*(?:\.\.\.|\*\*?)?\s*(?:(?:public|private|protected|readonly|override)\s+)*([A-Za-z_$][\w$]*)/.exec(sHead);
+      if (oName) lNames.push({ iPos: iBase + iSegStart + oName.index + oName[0].length - oName[1].length, sName: oName[1] });
       iSegStart = k + 1;
     }
-  }
-  return lNames;
-}
-
-function fnFindNamesCs(sMasked) {
-  const lNames = [];
-  const sType = '[A-Za-z_]\\w*(?:\\s*\\.\\s*[A-Za-z_]\\w*)*(?:\\s*<[\\w\\s,.<>?\\[\\]()]*>)?(?:\\s*\\[[\\s,]*\\])*\\??';
-  const sMods = '(?:(?:const|readonly|static|ref|scoped|using|await|private|public|protected|internal|volatile|required|unsafe|fixed|out|event|new)\\s+)*';
-  const eDecl = new RegExp(`(?<=(?:^|[;{}(,])\\s*${sMods})(${sType})\\s+([A-Za-z_]\\w*)\\s*(?==(?![=>])|;|,\\s*[A-Za-z_]\\w*\\s*[=;,])`, 'gm');
-  for (const eMatch of sMasked.matchAll(eDecl)) {
-    const sTypeName = eMatch[1].replace(/\s+/g, '');
-    if (HS_CS_NOT_TYPE.has(sTypeName) || HS_CS_NOT_TYPE.has(eMatch[2])) continue;
-    lNames.push({ iPos: eMatch.index + eMatch[0].length - eMatch[2].length, sName: eMatch[2] });
-  }
-  const eParam = new RegExp(`(?<=[(,]\\s*(?:\\[[^\\]]*\\]\\s*)?(?:(?:this|ref|out|in|params|scoped|readonly)\\s+)*)(${sType})\\s+([A-Za-z_]\\w*)(?=\\s*(?:[,)]|=(?![=>])))`, 'g');
-  for (const eMatch of sMasked.matchAll(eParam)) {
-    const sTypeName = eMatch[1].replace(/\s+/g, '');
-    if (HS_CS_NOT_TYPE.has(sTypeName) || HS_CS_NOT_TYPE.has(eMatch[2])) continue;
-    lNames.push({ iPos: eMatch.index + eMatch[0].length - eMatch[2].length, sName: eMatch[2] });
-  }
-  for (const eMatch of sMasked.matchAll(/\bforeach\s*\(\s*[\w.<>,[\]?\s]+?\s+([A-Za-z_]\w*)\s+in\b/g)) {
-    lNames.push({ iPos: eMatch.index + eMatch[0].lastIndexOf(eMatch[1]), sName: eMatch[1] });
-  }
-  for (const eMatch of sMasked.matchAll(/(?<=[(,=]\s*|\breturn\s+)([A-Za-z_]\w*)\s*=>/g)) {
-    lNames.push({ iPos: eMatch.index, sName: eMatch[1] });
-  }
-  for (const eMatch of sMasked.matchAll(/(?<=[(,=]\s*|\breturn\s+)\(([^()]*)\)\s*=>/g)) {
-    lNames.push(...fnParamNames(eMatch[1], eMatch.index + 1, 'last'));
   }
   return lNames;
 }
@@ -535,7 +494,7 @@ function fnFindNamesJs(sMasked) {
       const iOpen = eMatch.index + eMatch[0].length - 1;
       const iClose = fnMatchParen(sMasked, iOpen);
       if (iClose < 0) continue;
-      lNames.push(...fnParamNames(sMasked.slice(iOpen + 1, iClose), iOpen + 1, 'first'));
+      lNames.push(...fnParamNames(sMasked.slice(iOpen + 1, iClose), iOpen + 1));
     }
   }
   for (const eMatch of sMasked.matchAll(/(?<=[(,=:?]\s*|\breturn\s+|=>\s*)(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/g)) {
@@ -547,53 +506,16 @@ function fnFindNamesJs(sMasked) {
   return lNames;
 }
 
-function fnFindNamesPy(sMasked) {
-  const lNames = [];
-  const aiDepth = new Int32Array(sMasked.length + 1);
-  let iDepth = 0;
-  for (let k = 0; k < sMasked.length; k++) {
-    aiDepth[k] = iDepth;
-    const sCh = sMasked[k];
-    if (sCh === '(' || sCh === '[' || sCh === '{') iDepth++;
-    else if (sCh === ')' || sCh === ']' || sCh === '}') iDepth = Math.max(0, iDepth - 1);
-  }
-  for (const eMatch of sMasked.matchAll(/\bdef\s+\w+\s*\(/g)) {
-    const iOpen = eMatch.index + eMatch[0].length - 1;
-    const iClose = fnMatchParen(sMasked, iOpen);
-    if (iClose < 0) continue;
-    lNames.push(...fnParamNames(sMasked.slice(iOpen + 1, iClose), iOpen + 1, 'first'));
-  }
-  for (const eMatch of sMasked.matchAll(/\blambda\b([^:\n]*):/g)) {
-    lNames.push(...fnParamNames(eMatch[1], eMatch.index + 6, 'first'));
-  }
-  for (const eMatch of sMasked.matchAll(/^[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*(?::[^=\n]+)?=(?!=)/gm)) {
-    const iStart = eMatch.index + eMatch[0].indexOf(eMatch[1]);
-    if (aiDepth[iStart] !== 0) continue;
-    for (const eItem of eMatch[1].matchAll(/[A-Za-z_]\w*/g)) lNames.push({ iPos: iStart + eItem.index, sName: eItem[0] });
-  }
-  for (const eMatch of sMasked.matchAll(/\bfor\s+([\w\s,()]+?)\s+in\b/g)) {
-    const iStart = eMatch.index + eMatch[0].indexOf(eMatch[1]);
-    for (const eItem of eMatch[1].matchAll(/[A-Za-z_]\w*/g)) lNames.push({ iPos: iStart + eItem.index, sName: eItem[0] });
-  }
-  for (const eMatch of sMasked.matchAll(/^[^\n]*?\bas\s+([A-Za-z_]\w*)/gm)) {
-    if (/^\s*(?:import|from)\b/.test(eMatch[0])) continue;
-    lNames.push({ iPos: eMatch.index + eMatch[0].length - eMatch[1].length, sName: eMatch[1] });
-  }
-  for (const eMatch of sMasked.matchAll(/([A-Za-z_]\w*)\s*:=/g)) lNames.push({ iPos: eMatch.index, sName: eMatch[1] });
-  return lNames;
-}
-
 function fnFindWarnings(sMasked, sLang) {
-  let lNames = [];
-  if (sLang === 'cs') lNames = fnFindNamesCs(sMasked);
-  else if (sLang === 'js' || sLang === 'html') lNames = fnFindNamesJs(sMasked);
-  else if (sLang === 'py') lNames = fnFindNamesPy(sMasked);
+  // #3790 (v6, III): префиксы обязательны только в JS без TS; в C#, TypeScript и Python — по желанию
+  if (sLang !== 'js' && sLang !== 'html') return [];
+  const lNames = fnFindNamesJs(sMasked);
   const hsSeen = new Set();
   const lFound = [];
   for (const eName of lNames) {
     if (hsSeen.has(eName.iPos) || fnIsNameOk(eName.sName)) continue;
     hsSeen.add(eName.iPos);
-    lFound.push({ iPos: eName.iPos, sCode: 'UA-NAME', sMsg: `«${eName.sName}» без префикса (II–IV)` });
+    lFound.push({ iPos: eName.iPos, sCode: 'UA-NAME', sMsg: `«${eName.sName}» без префикса (III)` });
   }
   return lFound;
 }
@@ -763,7 +685,7 @@ function fnPrintReport(oReport, bJson) {
     process.stdout.write(JSON.stringify(oReport, null, 2) + '\n');
     return;
   }
-  const lOut = [`UAnotation (fe76644f v5): ${oReport.sRepo || '.'} | база: ${oReport.sBase} | файлов: ${oReport.iFiles}, строк в diff: ${oReport.iLines}`];
+  const lOut = [`UAnotation (3dcc75e5 v6): ${oReport.sRepo || '.'} | база: ${oReport.sBase} | файлов: ${oReport.iFiles}, строк в diff: ${oReport.iLines}`];
   for (const eItem of oReport.lErrors) lOut.push(`ОШИБКА ${eItem.sFile}:${eItem.iLine} [${eItem.sCode}] ${eItem.sMsg} | ${eItem.sSource}`);
   for (const eItem of oReport.lWarnings) lOut.push(`предупреждение ${eItem.sFile}:${eItem.iLine} [${eItem.sCode}] ${eItem.sMsg} | ${eItem.sSource}`);
   const sVerdict = oReport.lErrors.length > 0 ? 'КРАСНЫЙ' : 'ЗЕЛЁНЫЙ';
