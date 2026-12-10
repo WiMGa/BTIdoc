@@ -35,7 +35,7 @@ const sAgentHost = (process.env.BTI_MCP_HOST || '').trim();
 // 11.10: без токена мост держался только на допуске по User-Agent; при AllowUserAgentBypass=false
 // сервер отвечает 401 и bti-local не стартует. Токен — форма БЗ a17ed3e0.
 // #3084: адрес и токен — из машинного файла C:\Data\aion_mcp.json {"url": "...", "token": "..."} (общий с wv2AI),
-// env BTI_MCP_URL / BTI_MCP_TOKEN перекрывают файл. Нет ни того ни другого — прежний http://62.149.5.16:5080 без токена.
+// env BTI_MCP_URL / BTI_MCP_TOKEN перекрывают файл. Нет ни того ни другого — https://btiapi.net без токена (#3826).
 const SETTINGS_FILE = 'C:\\Data\\aion_mcp.json';
 let eSettings = {};
 try {
@@ -43,7 +43,7 @@ try {
 } catch (e) {
   log(`WARN: ${SETTINGS_FILE} не прочитан: ${e.message}`);
 }
-const BASE_URL = new URL(process.env.BTI_MCP_URL || eSettings.url || 'http://62.149.5.16:5080');
+const BASE_URL = new URL(process.env.BTI_MCP_URL || eSettings.url || 'https://btiapi.net');
 // #3465: токен агента — env BTI_MCP_TOKEN (DC: в claude_desktop_config.json), иначе tokens[<агент>] файла, иначе прежний общий token
 const BEARER_TOKEN = process.env.BTI_MCP_TOKEN || (eSettings.tokens || {})[process.env.BTI_MCP_AGENT] || eSettings.token;
 log(`Server ${BASE_URL.origin}, token: ${BEARER_TOKEN ? 'yes' : 'no'}, agent: ${AGENT_CODE}, host: ${sAgentHost || '-'}`);

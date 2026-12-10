@@ -17,7 +17,7 @@ const { Client } = pg;
 
 // PostgreSQL connection
 const dbConfig = {
-  host: '62.149.5.16',
+  host: '185.196.68.48',
   port: 5432,
   database: 'bti_db',
   user: 'postgres',

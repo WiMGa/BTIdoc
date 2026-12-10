@@ -5,10 +5,10 @@
  * Использование: node bti_mcp_proxy.js
  */
 
-const http = require('http');
+const https = require('https');
 const readline = require('readline');
 
-const MCP_URL = 'http://62.149.5.16:5080/mcp';
+const MCP_URL = 'https://btiapi.net/mcp';
 
 // Читаем JSON-RPC запросы из stdin
 const rl = readline.createInterface({
@@ -52,8 +52,8 @@ async function makeHttpRequest(rpcRequest) {
     const postData = JSON.stringify(rpcRequest.params || {});
 
     const options = {
-      hostname: '62.149.5.16',
-      port: 5080,
+      hostname: 'btiapi.net',
+      port: 443,
       path: path,
       method: 'POST',
       headers: {
@@ -62,7 +62,7 @@ async function makeHttpRequest(rpcRequest) {
       }
     };
 
-    const req = http.request(options, (res) => {
+    const req = https.request(options, (res) => {
       let data = '';
 
       res.on('data', (chunk) => {
