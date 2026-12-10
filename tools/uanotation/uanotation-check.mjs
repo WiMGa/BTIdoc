@@ -5,6 +5,7 @@
 //
 // Запуск:
 //   node uanotation-check.mjs [--repo <каталог>] [--base <ref>]   — проверка diff; код выхода 1 при ошибках
+//   --to <ref> — diff от базы до коммита (не рабочего дерева; так проверяет хук pre-push, #3834)
 //   node uanotation-check.mjs --inventory [--repo <каталог>]       — опись нарушений во всех отслеживаемых файлах (markdown)
 //   node uanotation-check.mjs --files <файл>...                    — файлы целиком как новые (фикстуры теста)
 //   --json — вывод в JSON. База и путь могут прийти из окружения: UANOTATION_BASE.
@@ -13,12 +14,14 @@
 // DateTimeOffset.Now в C# и TIMESTAMP без часового пояса в SQL — V; CREATE TABLE без префикса t_ (tmp_) — IV.
 // Предупреждение: новые переменные и параметры без префикса (III) — только JavaScript без TypeScript (.js/.mjs/.cjs/.jsx и
 // <script> в HTML); в C#, TypeScript и Python префиксы по v6 — по желанию, предупреждения нет.
+// #3834: длина функций и файлов, дубли блоков — structure-check.mjs (UA-FN-LEN, UA-FILE-LEN, UA-DUP), в том же прогоне.
 // Строки и комментарии маскируются до проверки; сторонний и сгенерированный код исключён (список ниже и .uanotation-ignore).
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fnReadBlobs, fnStructureDiff } from './structure-check.mjs';
 
 const DC_LANG_BY_EXT = new Map([
   ['.cs', 'cs'],
@@ -369,7 +372,7 @@ function fnMaskHtml(sText) {
   return aOut.join('');
 }
 
-function fnMask(sText, sLang) {
+export function fnMask(sText, sLang) {
   if (sLang === 'cs') return fnMaskCs(sText);
   if (sLang === 'js' || sLang === 'ts') return fnMaskJs(sText);
   if (sLang === 'sql') return fnMaskSql(sText);
@@ -592,9 +595,10 @@ function fnUnquote(sPath) {
 }
 
 // Изменённые строки: Map путь → Set номеров (null — весь файл, для новых неотслеживаемых).
-function fnChangedLines(sRepo, sBaseSha) {
+function fnChangedLines(sRepo, sBaseSha, sToSha) {
   const dcLines = new Map();
-  const sDiff = fnGit(sRepo, ['diff', '--no-color', '--no-ext-diff', '--unified=0', '--diff-filter=AMRC', '-M', sBaseSha, '--']);
+  const lRange = sToSha ? [sBaseSha, sToSha] : [sBaseSha];
+  const sDiff = fnGit(sRepo, ['diff', '--no-color', '--no-ext-diff', '--unified=0', '--diff-filter=AMRC', '-M', ...lRange, '--']);
   let sCurrent = null;
   for (const sLine of sDiff.split('\n')) {
     if (sLine.startsWith('+++ ')) {
@@ -610,6 +614,7 @@ function fnChangedLines(sRepo, sBaseSha) {
       for (let k = 0; k < iCount; k++) dcLines.get(sCurrent).add(iStart + k);
     }
   }
+  if (sToSha) return dcLines;   // коммит: неотслеживаемые не в счёт
   const sUntracked = fnGit(sRepo, ['ls-files', '--others', '--exclude-standard', '-z']);
   for (const sRel of sUntracked.split('\0')) if (sRel) dcLines.set(sRel, null);
   return dcLines;
@@ -623,10 +628,18 @@ function fnReadText(sFile) {
 
 // ---------- режимы ----------
 
-function fnRunDiff(sRepo, sBaseArg) {
+function fnRunDiff(sRepo, sBaseArg, sToArg) {
   const oBase = fnResolveBase(sRepo, sBaseArg);
+  const sToSha = sToArg ? fnGit(sRepo, ['rev-parse', '--verify', `${sToArg}^{commit}`]).trim() : '';
   const lIgnore = fnLoadIgnore(sRepo);
-  const dcLines = fnChangedLines(sRepo, oBase.sSha);
+  const dcLines = fnChangedLines(sRepo, oBase.sSha, sToSha);
+  const dcToText = sToSha ? fnReadBlobs(sRepo, sToSha, [...dcLines.keys()]) : null;
+  const fnReadWork = (sRel) => {
+    const sFull = path.join(sRepo, sRel);
+    if (!fs.existsSync(sFull) || fs.statSync(sFull).isDirectory()) return null;
+    const sText = fnReadText(sFull);
+    return sText === null ? null : sText.replace(/^\uFEFF/, '');
+  };
   const lErrors = [];
   const lWarnings = [];
   let iFiles = 0;
@@ -634,9 +647,7 @@ function fnRunDiff(sRepo, sBaseArg) {
   for (const [sRel, hsLines] of dcLines) {
     const sLang = fnLangOf(sRel);
     if (!sLang || fnIsIgnored(lIgnore, sRel)) continue;
-    const sFull = path.join(sRepo, sRel);
-    if (!fs.existsSync(sFull) || fs.statSync(sFull).isDirectory()) continue;
-    const sText = fnReadText(sFull);
+    const sText = dcToText ? (dcToText.get(sRel) ?? null) : fnReadWork(sRel);
     if (sText === null) continue;
     iFiles++;
     iLines += hsLines === null ? sText.split('\n').length : hsLines.size;
@@ -644,7 +655,12 @@ function fnRunDiff(sRepo, sBaseArg) {
     lErrors.push(...oResult.lErrors.map((eItem) => ({ sFile: sRel, ...eItem })));
     lWarnings.push(...oResult.lWarnings.map((eItem) => ({ sFile: sRel, ...eItem })));
   }
-  return { sRepo, sBase: `${oBase.sRef} ${oBase.sSha.slice(0, 7)}`, iFiles, iLines, lErrors, lWarnings };
+  const oStruct = fnStructureDiff({ sRepo, sBaseSha: oBase.sSha, sToSha, dcLines, fnIsIgnoredRel: (sRel) => fnIsIgnored(lIgnore, sRel),
+    fnLangOf, fnMask, fnReadWork });
+  lErrors.push(...oStruct.lErrors);
+  lWarnings.push(...oStruct.lWarnings);
+  const sTo = sToSha ? ` → ${sToSha.slice(0, 7)}` : '';
+  return { sRepo, sBase: `${oBase.sRef} ${oBase.sSha.slice(0, 7)}${sTo}`, iFiles, iLines, lErrors, lWarnings };
 }
 
 function fnRunFiles(lFiles) {
@@ -711,6 +727,7 @@ function fnPrintInventory(sRepo, lRows, bJson) {
 function fnMain(aArgv) {
   let sRepo = process.cwd();
   let sBase = process.env.UANOTATION_BASE || '';
+  let sTo = '';
   let bInventory = false;
   let bJson = false;
   const lFiles = [];
@@ -718,6 +735,7 @@ function fnMain(aArgv) {
     const sArg = aArgv[k];
     if (sArg === '--repo') sRepo = path.resolve(aArgv[++k]);
     else if (sArg === '--base') sBase = aArgv[++k];
+    else if (sArg === '--to') sTo = aArgv[++k];
     else if (sArg === '--inventory') bInventory = true;
     else if (sArg === '--json') bJson = true;
     else if (sArg === '--files') { while (k + 1 < aArgv.length && !aArgv[k + 1].startsWith('--')) lFiles.push(aArgv[++k]); }
@@ -733,7 +751,7 @@ function fnMain(aArgv) {
     fnPrintInventory(sRepo, fnRunInventory(sRepo), bJson);
     return 0;
   }
-  const oReport = fnRunDiff(sRepo, sBase);
+  const oReport = fnRunDiff(sRepo, sBase, sTo);
   fnPrintReport(oReport, bJson);
   return oReport.lErrors.length > 0 ? 1 : 0;
 }
