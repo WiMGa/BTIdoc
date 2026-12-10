@@ -4,10 +4,12 @@
 // Ошибка (красный прогон, push блокируется):
 //   UA-FN-LEN   — функция или метод длиннее I_FN_ERR строк (своих, без вложенных функций): новая, или была не длиннее
 //                 порога и выросла за него;
-//   UA-FILE-LEN — файл длиннее I_FILE_ERR строк: новый, или был не длиннее порога и вырос за него;
+//   UA-FILE-LEN — файл длиннее I_FILE_ERR строк: новый, или был не длиннее порога и вырос за него, или старый длинный файл
+//                 вырос за один push на I_FILE_GROW_ERR строк и больше (#3846);
 //   UA-DUP      — добавлен блок из I_DUP_LINES и больше значимых строк, который уже есть в репозитории (копипаст).
 // Предупреждение: изменённая функция длиннее I_FN_WARN; изменённая старая функция, уже длиннее I_FN_ERR, или перенесённая
-// без роста; новый файл длиннее I_FILE_WARN; рост старого файла, уже длиннее I_FILE_ERR.
+// без роста; новый файл длиннее I_FILE_WARN; рост старого файла, уже длиннее I_FILE_ERR, меньше чем на I_FILE_GROW_ERR строк.
+// Сторонний код вне проверки структуры — L_STRUCT_IGNORE (по концу пути), кроме общего .uanotation-ignore.
 // Языки: C#, JS, TS — функции по фигурным скобкам; Python — по отступам. Строки и комментарии замаскированы до разбора.
 
 import { execFileSync } from 'node:child_process';
@@ -18,6 +20,15 @@ export const I_FN_ERR = 150;
 export const I_FILE_WARN = 500;
 export const I_FILE_ERR = 800;
 export const I_DUP_LINES = 15;
+export const I_FILE_GROW_ERR = 15;   // #3846: рост старого файла > I_FILE_ERR за один push — ошибка с 15 строк
+
+// #3846: сторонние движки — не наш код (DrakonWidget, 23 тыс. строк)
+const L_STRUCT_IGNORE = ['drakon/viewer.js'];
+
+export function fnIsStructIgnored(sRel) {
+  const sPosix = sRel.replace(/\\/g, '/').toLowerCase();
+  return L_STRUCT_IGNORE.some((sTail) => sPosix === sTail || sPosix.endsWith('/' + sTail));
+}
 
 export const HS_STRUCT_LANGS = new Set(['cs', 'js', 'ts', 'py']);
 
@@ -160,8 +171,10 @@ export function fnCheckLengths(oFile, dcMovedOwn) {
   const bNewFile = oFile.sBaseText === null;
   if (iLines > I_FILE_ERR && (bNewFile || iBaseLines <= I_FILE_ERR)) {
     lErrors.push({ iLine: 1, sCode: 'UA-FILE-LEN', sMsg: `файл ${iLines} строк (> ${I_FILE_ERR}, ${bNewFile ? 'новый' : `был ${iBaseLines}`}): вынести части в отдельные файлы` });
+  } else if (iLines > I_FILE_ERR && iLines - iBaseLines >= I_FILE_GROW_ERR) {
+    lErrors.push({ iLine: 1, sCode: 'UA-FILE-LEN', sMsg: `старый файл вырос: ${iBaseLines} → ${iLines} строк (+${iLines - iBaseLines}, > ${I_FILE_ERR}; ошибка с +${I_FILE_GROW_ERR}): новое — в отдельный файл` });
   } else if (iLines > I_FILE_ERR && iLines > iBaseLines) {
-    lWarnings.push({ iLine: 1, sCode: 'UA-FILE-LEN', sMsg: `старый файл растёт: ${iBaseLines} → ${iLines} строк (> ${I_FILE_ERR})` });
+    lWarnings.push({ iLine: 1, sCode: 'UA-FILE-LEN', sMsg: `старый файл растёт: ${iBaseLines} → ${iLines} строк (+${iLines - iBaseLines}, > ${I_FILE_ERR}; ошибка с +${I_FILE_GROW_ERR})` });
   } else if (bNewFile && iLines > I_FILE_WARN) {
     lWarnings.push({ iLine: 1, sCode: 'UA-FILE-LEN', sMsg: `новый файл ${iLines} строк (> ${I_FILE_WARN}; ошибка с > ${I_FILE_ERR})` });
   }
@@ -258,7 +271,7 @@ export function fnStructureDiff(oCtx) {
     { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
   const fnStructLang = (sRel) => {
     const sLang = oCtx.fnLangOf(sRel);
-    return sLang && HS_STRUCT_LANGS.has(sLang) && !oCtx.fnIsIgnoredRel(sRel) ? sLang : null;
+    return sLang && HS_STRUCT_LANGS.has(sLang) && !oCtx.fnIsIgnoredRel(sRel) && !fnIsStructIgnored(sRel) ? sLang : null;
   };
   const lRange = oCtx.sToSha ? [oCtx.sBaseSha, oCtx.sToSha] : [oCtx.sBaseSha];
   // старые пути удалённых и переименованных файлов — откуда мог прийти перенесённый метод

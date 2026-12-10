@@ -145,3 +145,33 @@ test('pre-push: коммит с длинным методом — push блок�
   oRun = fnHook(fnGit('rev-parse', 'HEAD'));
   assert.equal(oRun.status, 0, oRun.stdout + oRun.stderr);
 });
+
+test('старый файл > 800 строк: +14 за push — предупреждение, +15 — ошибка; drakon/viewer.js не проверяется (#3846)', () => {
+  const { sRepo, fnGit } = fnRepo();
+  const lMethods = [];
+  for (let k = 0; k < 12; k++) lMethods.push(fnMethod(`M${k}`, 70, `F${k}`));
+  fnWrite(sRepo, 'Big.cs', fnClass('Big', lMethods));
+  fnGit('add', '.');
+  fnGit('commit', '-q', '-m', 'база');
+  const sBase = fnGit('rev-parse', 'HEAD');
+  const iBase = fs.readFileSync(path.join(sRepo, 'Big.cs'), 'utf8').replace(/\n$/, '').split('\n').length;
+
+  fnWrite(sRepo, 'Big.cs', fnClass('Big', [...lMethods, fnMethod('Add14', 10, 'A')]));   // метод: 3 + 10 строк + пустая = 14
+  let oRun = fnRun(sRepo, ['--base', sBase]);
+  assert.equal(oRun.status, 0, oRun.stdout);
+  assert.match(oRun.stdout, new RegExp(`предупреждение Big\\.cs:1 \\[UA-FILE-LEN\\] старый файл растёт: ${iBase} → ${iBase + 14} строк \\(\\+14`));
+
+  fnWrite(sRepo, 'Big.cs', fnClass('Big', [...lMethods, fnMethod('Add15', 11, 'A')]));
+  oRun = fnRun(sRepo, ['--base', sBase]);
+  assert.equal(oRun.status, 1, oRun.stdout);
+  assert.match(oRun.stdout, new RegExp(`ОШИБКА Big\\.cs:1 \\[UA-FILE-LEN\\] старый файл вырос: ${iBase} → ${iBase + 15} строк \\(\\+15`));
+
+  fnGit('checkout', '-q', '--', 'Big.cs');
+  const lLines = ['function fnHuge() {'];
+  for (let k = 0; k < 900; k++) lLines.push(`  const iV${k} = ${k};`);
+  lLines.push('}');
+  fnWrite(sRepo, 'drakon/viewer.js', lLines.join('\n') + '\n');
+  oRun = fnRun(sRepo, ['--base', sBase]);
+  assert.equal(oRun.status, 0, oRun.stdout);
+  assert.doesNotMatch(oRun.stdout, /UA-FN-LEN|UA-FILE-LEN/);
+});
