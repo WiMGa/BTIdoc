@@ -139,6 +139,7 @@ async function makeHttpRequest(sPath, rpcRequest) {
 
     const req = (BASE_URL.protocol === 'https:' ? https : http).request(options, (res) => {
       let data = '';
+      res.setEncoding('utf8');  // #5412: буква на стыке кусков ответа не портится
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
         let eBody;

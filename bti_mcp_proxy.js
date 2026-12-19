@@ -64,6 +64,7 @@ async function makeHttpRequest(rpcRequest) {
 
     const req = https.request(options, (res) => {
       let data = '';
+      res.setEncoding('utf8');  // #5412: буква на стыке кусков ответа не портится
 
       res.on('data', (chunk) => {
         data += chunk;
